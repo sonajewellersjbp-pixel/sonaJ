@@ -90,7 +90,7 @@ export function getSiteUrl(): string {
     process.env.NEXT_PUBLIC_SITE_URL ||
     process.env.SITE_URL ||
     vercelUrl ||
-    "https://sonajewellers.in"
+    "https://jewellerybysona.in"
   ).trim();
 
   const withProtocol = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;

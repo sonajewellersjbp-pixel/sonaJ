@@ -119,6 +119,7 @@ export async function notifyAdminUserLogin(payload: {
     await fetch("/api/notifications/user-login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      keepalive: true,
       body: JSON.stringify(payload),
     });
   } catch {
@@ -136,6 +137,7 @@ export async function triggerWelcomeEmail(
     const res = await fetch("/api/auth/welcome-email", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      keepalive: true,
       body: JSON.stringify({ email, displayName, provider }),
     });
     if (!res.ok) return { sent: false, mode: "error" };

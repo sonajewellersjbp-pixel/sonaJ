@@ -153,6 +153,7 @@ export default function CheckoutPage() {
       fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        keepalive: true,
         body: JSON.stringify({
           order: savedOrder,
           customer: {
