@@ -207,7 +207,11 @@ export async function POST(request: Request) {
   } catch (err) {
     console.error("Order status mail error:", err);
     return corsJson(
-      { sent: false, error: "Failed to send order status email" },
+      {
+        sent: false,
+        error:
+          err instanceof Error ? err.message : "Failed to send order status email",
+      },
       { status: 500 }
     );
   }

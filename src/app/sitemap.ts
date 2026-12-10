@@ -1,11 +1,9 @@
 import type { MetadataRoute } from "next";
 import { connection } from "next/server";
-import { getFirestore } from "firebase-admin/firestore";
 import { INITIAL_PRODUCTS } from "@/lib/catalog";
-import { getFirebaseAdminApp } from "@/lib/firebase-admin";
+import { fetchSitemapProductsAdmin } from "@/lib/firebase-admin";
 import { resolveImageUrl } from "@/lib/image-url";
 import { getSiteUrl } from "@/lib/site";
-import { Product } from "@/types";
 
 async function getAllProductsForSitemap(): Promise<
   Array<{ id: string; updatedAt?: string; images?: string[] }>
@@ -22,26 +20,15 @@ async function getAllProductsForSitemap(): Promise<
     });
   }
 
-  const adminApp = getFirebaseAdminApp();
-  if (adminApp) {
-    try {
-      const snap = await getFirestore(adminApp).collection("products").get();
-      for (const docSnap of snap.docs) {
-        const data = docSnap.data() as Partial<Product> & {
-          updatedAt?: string;
-          createdAt?: string;
-        };
-        const productId = (data.id || docSnap.id).trim();
-        if (!productId) continue;
-        map.set(productId, {
-          id: productId,
-          updatedAt: data.updatedAt || data.createdAt,
-          images: Array.isArray(data.images) ? data.images : undefined,
-        });
-      }
-    } catch {
-      // Fallback gracefully to INITIAL_PRODUCTS when Firestore is unreachable
-    }
+  const adminProducts = await fetchSitemapProductsAdmin();
+  for (const data of adminProducts) {
+    const productId = data.id.trim();
+    if (!productId) continue;
+    map.set(productId, {
+      id: productId,
+      updatedAt: data.updatedAt || data.createdAt,
+      images: data.images,
+    });
   }
 
   return Array.from(map.values());
