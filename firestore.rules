@@ -1,0 +1,64 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
+    }
+
+    // Users collection: each customer owns their profile and cannot self-promote isAdmin
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow create: if isSignedIn()
+        && request.auth.uid == userId
+        && (!('isAdmin' in request.resource.data) || request.resource.data.isAdmin == false);
+      allow update: if isSignedIn()
+        && request.auth.uid == userId
+        && (!('isAdmin' in request.resource.data) || request.resource.data.isAdmin == resource.data.isAdmin);
+      allow delete: if isAdmin();
+    }
+
+    // Products collection: public read for customers; admin writes via Flutter Admin App
+    match /products/{productId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Categories collection: public read for storefront; admin writes via Flutter Admin App
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Storefront settings collection: public read for storefront; admin writes via Flutter Admin App
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Orders collection: customers can create, read their own orders, and cancel COD orders before admin accepts
+    match /orders/{orderId} {
+      allow create: if true;
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow update: if isAdmin() || (
+        isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && resource.data.paymentMethod == "COD"
+        && resource.data.status == "pending"
+        && request.resource.data.status == "cancelled"
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "cancelledAt", "cancelReason"])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Video call styling requests
+    match /videoCallRequests/{reqId} {
+      allow create: if true;
+      allow read, update, delete: if isAdmin();
+    }
+  }
+}
