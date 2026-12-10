@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -23,7 +23,7 @@ import {
   getCatalogPageFromList,
 } from "@/lib/catalog";
 import { FALLBACK_PRODUCT_IMAGE, resolveImageUrl } from "@/lib/image-url";
-import { ProductCard } from "@/components/ProductCard";
+import { ProductCard, ProductCardSkeleton } from "@/components/ProductCard";
 import { TrustBadgeIcon } from "@/types";
 
 const BADGE_ICON_MAP: Record<TrustBadgeIcon, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
@@ -38,12 +38,15 @@ const BADGE_ICON_MAP: Record<TrustBadgeIcon, React.ComponentType<{ className?: s
 };
 
 const FALLBACK_HERO_IMAGE = "/images/hero-bridal.jpg";
+const PRODUCTS_PAGE_SIZE = 20;
 
 export default function HomePage() {
   const {
     products,
     categories,
     settings,
+    loadingProducts,
+    loadingCategories,
     searchQuery,
     setSearchQuery,
     selectedCategory,
@@ -56,6 +59,19 @@ export default function HomePage() {
   >("featured");
 
   const [catalogPage, setCatalogPage] = useState(0);
+  const filterKey = `${selectedCategory}::${searchQuery}::${sortBy}`;
+  const [pagination, setPagination] = useState({
+    filterKey,
+    count: PRODUCTS_PAGE_SIZE,
+  });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadMoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (loadMoreTimerRef.current) clearTimeout(loadMoreTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -105,6 +121,32 @@ export default function HomePage() {
     document
       .getElementById("collection")
       ?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  const visibleCount =
+    pagination.filterKey === filterKey
+      ? pagination.count
+      : PRODUCTS_PAGE_SIZE;
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, visibleCount),
+    [filteredProducts, visibleCount]
+  );
+  const hasMoreProducts = visibleCount < filteredProducts.length;
+  const remainingCount = Math.max(0, filteredProducts.length - visibleCount);
+
+  const handleLoadMore = () => {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    if (loadMoreTimerRef.current) clearTimeout(loadMoreTimerRef.current);
+    loadMoreTimerRef.current = setTimeout(() => {
+      setPagination((prev) => ({
+        filterKey,
+        count:
+          (prev.filterKey === filterKey ? prev.count : PRODUCTS_PAGE_SIZE) +
+          PRODUCTS_PAGE_SIZE,
+      }));
+      setLoadingMore(false);
+    }, 240);
   };
 
   const heroImgSrc = resolveImageUrl(settings.heroImage || FALLBACK_HERO_IMAGE);
@@ -216,7 +258,23 @@ export default function HomePage() {
           </p>
         </div>
 
-        {categories.length === 0 ? (
+        {loadingCategories ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-5">
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <div
+                key={`cat-skel-${idx}`}
+                aria-hidden="true"
+                className="rounded-2xl border border-[#E6D5CF] overflow-hidden bg-white"
+              >
+                <div className="aspect-[4/3] sm:aspect-square sona-shimmer" />
+                <div className="bg-[#FBEAE3]/70 px-3.5 sm:px-4 py-3 border-t border-[#E6D5CF] space-y-2">
+                  <div className="h-4 w-3/4 rounded-full sona-shimmer" />
+                  <div className="h-3 w-1/2 rounded-full sona-shimmer" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : categories.length === 0 ? (
           <div className="rounded-2xl bg-[#FBEAE3]/40 border border-[#E6D5CF] py-12 px-6 text-center">
             <p className="text-sm text-[#6E4D55]">
               Preparing our curated jewellery collections...
@@ -236,7 +294,7 @@ export default function HomePage() {
                       : "border-[#E6D5CF]"
                   }`}
                 >
-                  <div className="relative aspect-[4/3] sm:aspect-square overflow-hidden bg-[#FBEAE3]/30">
+                  <div className="relative aspect-[4/3] sm:aspect-square overflow-hidden sona-shimmer">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={resolveImageUrl(cat.image)}
@@ -388,7 +446,13 @@ export default function HomePage() {
           ))}
         </div>
 
-        {filteredProducts.length === 0 ? (
+        {loadingProducts ? (
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-6 mt-2">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <ProductCardSkeleton key={`prod-skel-${idx}`} />
+            ))}
+          </div>
+        ) : filteredProducts.length === 0 ? (
           <div className="rounded-3xl bg-[#FBEAE3]/45 border border-[#E6D5CF] py-16 px-6 text-center my-6">
             <p className="font-editorial text-2xl font-semibold text-[#2A181D]">
               No matching pieces found
@@ -409,11 +473,37 @@ export default function HomePage() {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-6 mt-2">
-            {filteredProducts.map((product) => (
-              <ProductCard key={product.id} product={product} />
-            ))}
-          </div>
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-6 mt-2">
+              {visibleProducts.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+              {loadingMore &&
+                Array.from({
+                  length: Math.min(4, remainingCount),
+                }).map((_, idx) => (
+                  <ProductCardSkeleton key={`load-more-skel-${idx}`} />
+                ))}
+            </div>
+
+            {hasMoreProducts && (
+              <div className="mt-8 flex flex-col items-center gap-2.5">
+                <p className="text-xs text-[#6E4D55]">
+                  Showing {visibleProducts.length} of {filteredProducts.length} creations
+                </p>
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={handleLoadMore}
+                  className="inline-flex items-center gap-2 rounded-full bg-[#B52B4B] hover:bg-[#931F3B] disabled:opacity-70 text-white px-7 py-3 text-xs sm:text-sm font-semibold shadow-sm transition"
+                >
+                  {loadingMore
+                    ? "Loading more pieces..."
+                    : `Load More Jewellery (+${Math.min(PRODUCTS_PAGE_SIZE, remainingCount)})`}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </section>
 

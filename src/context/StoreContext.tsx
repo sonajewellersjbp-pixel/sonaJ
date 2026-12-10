@@ -52,6 +52,7 @@ interface StoreContextValue {
   categories: CatalogCategory[];
   settings: StorefrontSettings;
   loadingProducts: boolean;
+  loadingCategories: boolean;
   user: UserProfile | null;
   authLoading: boolean;
   isFirebaseReady: boolean;
@@ -124,6 +125,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     DEFAULT_STOREFRONT_SETTINGS
   );
   const [loadingProducts, setLoadingProducts] = useState(isFirebaseConfigured);
+  const [loadingCategories, setLoadingCategories] = useState(
+    isFirebaseConfigured
+  );
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(() =>
     Boolean(isFirebaseConfigured && auth)
@@ -217,6 +221,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     );
     const unsubCategories = subscribeToCategories((list) => {
       setCategories(list);
+      setLoadingCategories(false);
     });
     const unsubSettings = subscribeToStorefrontSettings((nextSettings) => {
       setSettings(nextSettings);
@@ -224,6 +229,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     if (!unsubProducts) {
       Promise.resolve().then(() => setLoadingProducts(false));
+    }
+    if (!unsubCategories) {
+      Promise.resolve().then(() => setLoadingCategories(false));
     }
 
     return () => {
@@ -688,6 +696,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     categories,
     settings,
     loadingProducts,
+    loadingCategories,
     user,
     authLoading,
     isFirebaseReady: isFirebaseConfigured,

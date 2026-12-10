@@ -43,3 +43,24 @@ body {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+@keyframes sona-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.sona-shimmer {
+  background: linear-gradient(
+    110deg,
+    #fbeae3 18%,
+    #fff8f5 38%,
+    #f6ded5 55%,
+    #fbeae3 75%
+  );
+  background-size: 200% 100%;
+  animation: sona-shimmer 1.45s ease-in-out infinite;
+}

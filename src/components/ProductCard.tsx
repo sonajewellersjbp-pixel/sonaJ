@@ -17,15 +17,18 @@ export function ProductCard({ product }: ProductCardProps) {
   const { currency, addToCart, toggleFavorite, isFavorite } = useStore();
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const fav = isFavorite(product.id);
+  const currentImgSrc = resolveImageUrl(
+    product.images[activeImageIdx] || product.images[0]
+  );
 
   return (
     <article className="group rounded-2xl border border-[#E6D5CF] bg-white overflow-hidden flex flex-col transition-all duration-300 hover:shadow-[0_14px_34px_rgba(181,43,75,0.10)]">
-      {/* Multi-Image Frame */}
-      <div className="relative aspect-[3/4] overflow-hidden bg-[#FBEAE3]/35">
+      {/* Multi-Image Frame with Shimmer Backdrop */}
+      <div className="relative aspect-[3/4] overflow-hidden sona-shimmer">
         <Link href={`/products/${product.id}`} className="block w-full h-full">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={resolveImageUrl(product.images[activeImageIdx] || product.images[0])}
+            src={currentImgSrc}
             alt={product.name}
             onError={(e) => {
               const img = e.currentTarget;
@@ -143,5 +146,28 @@ export function ProductCard({ product }: ProductCardProps) {
         </div>
       </div>
     </article>
+  );
+}
+
+export function ProductCardSkeleton() {
+  return (
+    <div
+      aria-hidden="true"
+      className="rounded-2xl border border-[#E6D5CF] bg-white overflow-hidden flex flex-col"
+    >
+      <div className="aspect-[3/4] w-full sona-shimmer" />
+      <div className="p-3.5 sm:p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="h-3 w-20 rounded-full sona-shimmer" />
+          <div className="h-3 w-10 rounded-full sona-shimmer" />
+        </div>
+        <div className="h-4 w-4/5 rounded-full sona-shimmer" />
+        <div className="h-3 w-3/5 rounded-full sona-shimmer" />
+        <div className="pt-2 border-t border-[#FBEAE3] flex items-center justify-between gap-2">
+          <div className="h-5 w-16 rounded-full sona-shimmer" />
+          <div className="h-8 w-16 rounded-full sona-shimmer" />
+        </div>
+      </div>
+    </div>
   );
 }
