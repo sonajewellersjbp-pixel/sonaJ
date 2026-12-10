@@ -3,7 +3,15 @@ import {
   resolveUserContactById,
   sendAdminFcmNotification,
 } from "@/lib/firebase-admin";
-import { corsJson, corsOptionsResponse, sendEmail } from "@/lib/mailer";
+import {
+  corsJson,
+  corsOptionsResponse,
+  escapeEmailHtml,
+  formatPaymentMethodLabel,
+  renderBrandEmailShell,
+  sendEmail,
+} from "@/lib/mailer";
+import { getSiteUrl } from "@/lib/site";
 
 export async function OPTIONS() {
   return corsOptionsResponse();
@@ -102,42 +110,36 @@ export async function POST(request: Request) {
       (rawName || resolvedUser?.displayName || "").trim() || "Valued Patron";
     const refLabel = orderNumber || orderId || "Order";
 
+    const siteUrl = getSiteUrl();
+    const safeCustomerName = escapeEmailHtml(customerName);
+    const safeRefLabel = escapeEmailHtml(refLabel);
+
     const meta = STATUS_META[normalizedStatus] || {
       heading: `Order Status Updated: ${normalizedStatus.toUpperCase()}`,
-      message: `Your order ${refLabel} status has been updated to ${normalizedStatus.toUpperCase()}.`,
+      message: `Your order ${safeRefLabel} status has been updated to ${normalizedStatus.toUpperCase()}.`,
       badgeColor: "#B52B4B",
     };
 
-    const customerHtml = `
-      <!DOCTYPE html>
-      <html>
-        <body style="margin:0;padding:0;background:#FFFFFF;font-family:Arial,sans-serif;color:#2A181D;">
-          <div style="max-width:600px;margin:24px auto;border:1px solid #E6D5CF;border-radius:16px;overflow:hidden;">
-            <div style="background:#FBEAE3;padding:24px 28px;border-bottom:1px solid #E6D5CF;">
-              <p style="margin:0;font-size:11px;letter-spacing:2.5px;color:#B52B4B;font-weight:700;">SONA JEWELLERS • ORDER UPDATE</p>
-              <h2 style="margin:8px 0 6px;font-family:Georgia,serif;font-size:24px;">${meta.heading}</h2>
-              <span style="display:inline-block;background:${meta.badgeColor};color:#FFFFFF;padding:4px 12px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;">
-                ${normalizedStatus}
-              </span>
-            </div>
-            <div style="padding:26px 28px;">
-              <p style="font-size:14.5px;margin-top:0;">Namaste ${customerName},</p>
-              <p style="font-size:14px;line-height:1.65;color:#3A2329;">${meta.message}</p>
-              <div style="background:#FBEAE3;border:1px solid #E6D5CF;border-radius:12px;padding:14px 16px;margin-top:16px;font-size:13px;line-height:1.6;">
-                <strong>Order Reference:</strong> ${refLabel}<br/>
-                ${paymentMethod ? `<strong>Payment Mode:</strong> ${paymentMethod === "COD" ? "Cash on Delivery" : paymentMethod}<br/>` : ""}
-                ${typeof totalINR === "number" && totalINR > 0 ? `<strong>Total Amount:</strong> &#8377;${totalINR.toLocaleString("en-IN")}<br/>` : ""}
-                ${itemsSummary ? `<strong>Items:</strong> ${itemsSummary}<br/>` : ""}
-                ${reason ? `<strong>Note:</strong> ${reason}` : ""}
-              </div>
-            </div>
-            <div style="background:#FBEAE3;padding:14px 24px;text-align:center;font-size:12px;color:#6E4D55;border-top:1px solid #E6D5CF;">
-              Sona Jewellers • Handcrafted Indian Ethnic &amp; Bridal Adornments
-            </div>
-          </div>
-        </body>
-      </html>
-    `;
+    const customerHtml = renderBrandEmailShell({
+      eyebrow: "Sona Jewellers • Order Update",
+      title: meta.heading,
+      badgeText: normalizedStatus,
+      badgeColor: meta.badgeColor,
+      siteUrl,
+      ctaLabel: "Track My Order",
+      ctaHref: `${siteUrl}/orders`,
+      bodyHtml: `
+        <p style="font-size:14.5px;margin-top:0;color:#2A181D;">Namaste ${safeCustomerName},</p>
+        <p style="font-size:14px;line-height:1.65;color:#3A2329;">${meta.message}</p>
+        <div style="background:#FBEAE3;border:1px solid #E6D5CF;border-radius:12px;padding:15px 18px;margin-top:16px;font-size:13px;line-height:1.7;color:#2A181D;">
+          <strong>Order Reference:</strong> ${safeRefLabel}<br/>
+          ${paymentMethod ? `<strong>Payment Mode:</strong> ${escapeEmailHtml(formatPaymentMethodLabel(paymentMethod))}<br/>` : ""}
+          ${typeof totalINR === "number" && totalINR > 0 ? `<strong>Total Amount:</strong> &#8377;${totalINR.toLocaleString("en-IN")}<br/>` : ""}
+          ${itemsSummary ? `<strong>Items:</strong> ${escapeEmailHtml(itemsSummary)}<br/>` : ""}
+          ${reason ? `<strong>Note:</strong> ${escapeEmailHtml(reason)}` : ""}
+        </div>
+      `,
+    });
 
     const customerResult = customerEmail
       ? await sendEmail({
@@ -152,23 +154,26 @@ export async function POST(request: Request) {
     let adminFcmResult = null;
     if (normalizedStatus === "cancelled" && cancelledBy === "customer") {
       const adminEmails = await getAdminNotificationEmails();
+      const adminCancelHtml = renderBrandEmailShell({
+        eyebrow: "COD Order Cancelled by Customer",
+        title: safeRefLabel,
+        badgeText: "Cancelled",
+        siteUrl,
+        ctaLabel: "Open Storefront",
+        ctaHref: siteUrl,
+        bodyHtml: `
+          <div style="font-size:13.5px;line-height:1.65;color:#2A181D;">
+            <p style="margin:0 0 8px;"><strong>Customer:</strong> ${safeCustomerName} (${escapeEmailHtml(customerEmail || userId || "N/A")})</p>
+            <p style="margin:0;"><strong>Reason:</strong> ${escapeEmailHtml(reason || "Cancelled before confirmation")}</p>
+          </div>
+        `,
+      });
       const [emailRes, fcmRes] = await Promise.all([
         adminEmails.length > 0
           ? sendEmail({
               to: adminEmails,
               subject: `COD Order Cancelled by Customer — ${refLabel}`,
-              html: `
-          <div style="font-family:Arial,sans-serif;max-width:560px;margin:20px auto;border:1px solid #E6D5CF;border-radius:14px;overflow:hidden;">
-            <div style="background:#FBEAE3;padding:18px 22px;border-bottom:1px solid #E6D5CF;">
-              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:2px;color:#B52B4B;">COD ORDER CANCELLED BY CUSTOMER</p>
-              <h2 style="margin:6px 0 0;font-family:Georgia,serif;">${refLabel}</h2>
-            </div>
-            <div style="padding:20px 22px;font-size:13.5px;line-height:1.6;color:#2A181D;">
-              <p><strong>Customer:</strong> ${customerName} (${customerEmail || userId || "N/A"})</p>
-              <p><strong>Reason:</strong> ${reason || "Cancelled before admin acceptance"}</p>
-            </div>
-          </div>
-        `,
+              html: adminCancelHtml,
               simLabel: "Admin Cancel Notice",
             })
           : Promise.resolve(null),

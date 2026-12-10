@@ -84,9 +84,12 @@ export const DEFAULT_STOREFRONT_SETTINGS: StorefrontSettings = {
  * with safe normalization and no trailing slash.
  */
 export function getSiteUrl(): string {
+  const vercelUrl =
+    process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "";
   const raw = (
     process.env.NEXT_PUBLIC_SITE_URL ||
     process.env.SITE_URL ||
+    vercelUrl ||
     "https://sonajewellers.in"
   ).trim();
 
