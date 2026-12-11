@@ -30,7 +30,9 @@ import {
   CartItem,
   CatalogCategory,
   Order,
+  OrderLocation,
   Product,
+  SavedLocation,
   StorefrontSettings,
   TrustBadgeIcon,
   TrustBadgeItem,
@@ -67,6 +69,133 @@ if (isFirebaseConfigured) {
 
 export { app, auth, db };
 
+export function normalizeOrderLocation(
+  raw?: Partial<OrderLocation> | null
+): OrderLocation | null {
+  if (!raw) return null;
+  const lat = Number(raw.lat);
+  const lng = Number(raw.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const osmUrl =
+    typeof raw.osmUrl === "string" && raw.osmUrl.trim()
+      ? raw.osmUrl.trim()
+      : `https://www.openstreetmap.org/?mlat=${lat.toFixed(6)}&mlon=${lng.toFixed(6)}#map=17/${lat.toFixed(6)}/${lng.toFixed(6)}`;
+  const displayName =
+    typeof raw.displayName === "string" && raw.displayName.trim()
+      ? raw.displayName.trim()
+      : `Pinned Location (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+  return { lat, lng, displayName, osmUrl };
+}
+
+export function normalizeSavedLocation(
+  raw?: Partial<SavedLocation> | null
+): SavedLocation | null {
+  if (!raw) return null;
+  const loc = normalizeOrderLocation(raw.location);
+  if (!loc) return null;
+  const street = String(raw.street || "").trim();
+  const landmark = String(raw.landmark || "").trim();
+  const city = String(raw.city || "").trim();
+  const state = String(raw.state || "").trim();
+  const pincode = String(raw.pincode || "").trim();
+  const id =
+    String(raw.id || "").trim() ||
+    `loc-${loc.lat.toFixed(4)}-${loc.lng.toFixed(4)}`;
+  const label =
+    String(raw.label || "").trim() ||
+    street.split(",")[0]?.trim() ||
+    city ||
+    "Saved Address";
+
+  return {
+    id,
+    label,
+    street,
+    landmark,
+    city,
+    state,
+    pincode,
+    location: loc,
+    lastUsedAt: String(raw.lastUsedAt || new Date().toISOString()),
+    source: raw.source === "order" || raw.source === "gps" ? raw.source : "saved",
+  };
+}
+
+function isSameSavedLocation(a: SavedLocation, b: SavedLocation): boolean {
+  if (a.id === b.id) return true;
+  const closeCoords =
+    Math.abs(a.location.lat - b.location.lat) < 0.0008 &&
+    Math.abs(a.location.lng - b.location.lng) < 0.0008;
+  const sameStreet =
+    a.street.trim().toLowerCase() === b.street.trim().toLowerCase() &&
+    a.city.trim().toLowerCase() === b.city.trim().toLowerCase();
+  return closeCoords && (sameStreet || !a.street || !b.street);
+}
+
+export function mergeSavedLocations(
+  existing: SavedLocation[] = [],
+  incoming: SavedLocation[] = [],
+  limit = 12
+): SavedLocation[] {
+  const combined = [...incoming, ...existing]
+    .map((item) => normalizeSavedLocation(item))
+    .filter((item): item is SavedLocation => Boolean(item));
+
+  combined.sort((a, b) => (b.lastUsedAt || "").localeCompare(a.lastUsedAt || ""));
+
+  const deduped: SavedLocation[] = [];
+  for (const item of combined) {
+    const existingIdx = deduped.findIndex((d) => isSameSavedLocation(d, item));
+    if (existingIdx === -1) {
+      deduped.push(item);
+    } else {
+      const current = deduped[existingIdx];
+      // Prefer richer street/label metadata while keeping newest lastUsedAt
+      deduped[existingIdx] = {
+        ...current,
+        street: current.street || item.street,
+        landmark: current.landmark || item.landmark,
+        city: current.city || item.city,
+        state: current.state || item.state,
+        pincode: current.pincode || item.pincode,
+        label:
+          current.label && current.label !== "Saved Address"
+            ? current.label
+            : item.label,
+      };
+    }
+    if (deduped.length >= limit) break;
+  }
+
+  return deduped;
+}
+
+export function extractSavedLocationsFromOrders(orders: Order[]): SavedLocation[] {
+  const items: SavedLocation[] = [];
+  for (const order of orders) {
+    const loc = normalizeOrderLocation(order.location);
+    if (!loc) continue;
+    const addr = order.deliveryAddress;
+    const entry = normalizeSavedLocation({
+      id: `ord-${loc.lat.toFixed(4)}-${loc.lng.toFixed(4)}`,
+      label:
+        addr?.street?.split(",")[0]?.trim() ||
+        addr?.city ||
+        `Order ${order.orderNumber}`,
+      street: addr?.street || "",
+      landmark: addr?.landmark || "",
+      city: addr?.city || "",
+      state: addr?.state || "",
+      pincode: addr?.pincode || "",
+      location: loc,
+      lastUsedAt: order.createdAt || new Date().toISOString(),
+      source: "order",
+    });
+    if (entry) items.push(entry);
+  }
+  return items;
+}
+
 export function normalizeUserProfile(
   uid: string,
   raw?: Partial<UserProfile> | null,
@@ -79,6 +208,16 @@ export function normalizeUserProfile(
   const phone = (raw?.phone ?? fallback?.phone ?? "").trim();
   const photoURL = (raw?.photoURL ?? fallback?.photoURL ?? "").trim();
   const provider = raw?.provider || fallback?.provider || "google";
+
+  const rawSaved = Array.isArray(raw?.savedLocations)
+    ? raw.savedLocations
+    : Array.isArray(fallback?.savedLocations)
+      ? fallback.savedLocations
+      : [];
+  const savedLocations = mergeSavedLocations(rawSaved, []);
+  const lastLocation = normalizeOrderLocation(
+    raw?.lastLocation ?? fallback?.lastLocation
+  );
 
   return {
     uid,
@@ -106,6 +245,8 @@ export function normalizeUserProfile(
     ...(raw?.address || fallback?.address
       ? { address: raw?.address || fallback?.address }
       : {}),
+    ...(lastLocation ? { lastLocation } : {}),
+    ...(savedLocations.length > 0 ? { savedLocations } : {}),
   };
 }
 
@@ -287,6 +428,8 @@ export async function updateUserProfileDetails(
     email?: string;
     phone?: string;
     address?: UserAddress;
+    lastLocation?: OrderLocation;
+    savedLocations?: SavedLocation[];
   }
 ): Promise<void> {
   if (!isFirebaseConfigured || !db || !uid) return;
@@ -305,6 +448,13 @@ export async function updateUserProfileDetails(
     }
     if (payload.address !== undefined) {
       clean.address = payload.address;
+    }
+    if (payload.lastLocation !== undefined) {
+      const normalized = normalizeOrderLocation(payload.lastLocation);
+      if (normalized) clean.lastLocation = normalized;
+    }
+    if (payload.savedLocations !== undefined) {
+      clean.savedLocations = mergeSavedLocations(payload.savedLocations, []);
     }
     await setDoc(doc(db, "users", uid), clean, { merge: true });
   } catch (err) {

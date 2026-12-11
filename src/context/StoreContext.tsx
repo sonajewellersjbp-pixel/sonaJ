@@ -13,10 +13,13 @@ import { onAuthStateChanged } from "firebase/auth";
 import {
   auth,
   cancelCodOrderInFirestore,
+  extractSavedLocationsFromOrders,
   fetchUserOrders,
   fetchUserProfile,
   isFirebaseConfigured,
   logoutFirebase,
+  mergeSavedLocations,
+  normalizeSavedLocation,
   normalizeUserProfile,
   notifyAdminUserLogin,
   signInWithGoogleOneTapCredential,
@@ -35,7 +38,9 @@ import {
   CatalogCategory,
   CurrencyCode,
   Order,
+  OrderLocation,
   Product,
+  SavedLocation,
   StorefrontSettings,
   UserAddress,
   UserProfile,
@@ -97,7 +102,17 @@ interface StoreContextValue {
     email?: string;
     phone?: string;
     address?: UserAddress;
+    lastLocation?: OrderLocation;
+    savedLocations?: SavedLocation[];
   }) => Promise<void>;
+  savedLocations: SavedLocation[];
+  saveDeliveryLocation: (
+    entry: Omit<SavedLocation, "id" | "lastUsedAt"> & {
+      id?: string;
+      lastUsedAt?: string;
+    }
+  ) => Promise<void>;
+  removeSavedLocation: (id: string) => Promise<void>;
   logout: () => Promise<void>;
   addLocalOrder: (order: Order) => void;
   cancelOrder: (orderId: string, reason?: string) => Promise<boolean>;
@@ -116,6 +131,7 @@ const LS_CURRENCY = "sona_jewellers_currency_v1";
 const LS_DEMO_USER = "sona_jewellers_demo_user_v1";
 const LS_ORDERS = "sona_jewellers_orders_v1";
 const LS_PROMO = "sona_jewellers_promo_v1";
+const LS_SAVED_LOCATIONS = "sona_jewellers_saved_locations_v1";
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
@@ -136,6 +152,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [localSavedLocations, setLocalSavedLocations] = useState<SavedLocation[]>([]);
   const [currency, setCurrencyState] = useState<CurrencyCode>("INR");
   const [promoCode, setPromoCode] = useState("");
   const [promoDiscountPercent, setPromoDiscountPercent] = useState(0);
@@ -198,6 +215,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const savedOrders = localStorage.getItem(LS_ORDERS);
         if (savedOrders) setOrders(JSON.parse(savedOrders));
 
+        const savedLocsRaw = localStorage.getItem(LS_SAVED_LOCATIONS);
+        if (savedLocsRaw) {
+          const parsedLocs = JSON.parse(savedLocsRaw) as SavedLocation[];
+          setLocalSavedLocations(mergeSavedLocations(parsedLocs, []));
+        }
+
         const savedDemoUser = localStorage.getItem(LS_DEMO_USER);
         if (savedDemoUser && !isFirebaseConfigured) {
           const parsed = JSON.parse(savedDemoUser) as Partial<UserProfile>;
@@ -255,14 +278,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         const profile = await fetchUserProfile(fbUser.uid);
-        if (profile) {
-          setUser(profile);
-          if (profile.cart?.length) setCart(profile.cart);
-          if (profile.favorites?.length) setFavorites(profile.favorites);
-        } else {
-          const providerId = fbUser.providerData?.[0]?.providerId || "";
-          setUser(
-            normalizeUserProfile(fbUser.uid, {
+        const providerId = fbUser.providerData?.[0]?.providerId || "";
+        const resolvedProfile = profile
+          ? profile
+          : normalizeUserProfile(fbUser.uid, {
               email: fbUser.email || "",
               displayName: fbUser.displayName || "Sona Patron",
               phone: fbUser.phoneNumber || "",
@@ -271,11 +290,37 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 ? "facebook"
                 : "google",
               welcomeEmailSent: true,
-            })
-          );
+            });
+
+        if (resolvedProfile.cart?.length) setCart(resolvedProfile.cart);
+        if (resolvedProfile.favorites?.length) {
+          setFavorites(resolvedProfile.favorites);
         }
+
         const remoteOrders = await fetchUserOrders(fbUser.uid);
         if (remoteOrders.length) setOrders(remoteOrders);
+
+        // Backfill past order locations into user's Firestore savedLocations
+        const fromOrders = extractSavedLocationsFromOrders(remoteOrders);
+        const existingSaved = resolvedProfile.savedLocations ?? [];
+        const mergedSaved = mergeSavedLocations(existingSaved, fromOrders);
+
+        if (mergedSaved.length > existingSaved.length) {
+          const latestLoc =
+            resolvedProfile.lastLocation ?? mergedSaved[0]?.location;
+          const nextProfile = normalizeUserProfile(fbUser.uid, {
+            ...resolvedProfile,
+            savedLocations: mergedSaved,
+            ...(latestLoc ? { lastLocation: latestLoc } : {}),
+          });
+          setUser(nextProfile);
+          void updateUserProfileDetails(fbUser.uid, {
+            savedLocations: mergedSaved,
+            ...(latestLoc ? { lastLocation: latestLoc } : {}),
+          });
+        } else {
+          setUser(resolvedProfile);
+        }
       } catch (err) {
         console.warn("Auth listener fallback:", err);
       } finally {
@@ -536,6 +581,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       email?: string;
       phone?: string;
       address?: UserAddress;
+      lastLocation?: OrderLocation;
+      savedLocations?: SavedLocation[];
     }) => {
       if (!user) return;
       const updated = normalizeUserProfile(user.uid, {
@@ -546,10 +593,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ...(details.email !== undefined ? { email: details.email } : {}),
         ...(details.phone !== undefined ? { phone: details.phone } : {}),
         ...(details.address !== undefined ? { address: details.address } : {}),
+        ...(details.lastLocation !== undefined
+          ? { lastLocation: details.lastLocation }
+          : {}),
+        ...(details.savedLocations !== undefined
+          ? { savedLocations: details.savedLocations }
+          : {}),
         lastLoginAt: new Date().toISOString(),
       });
       setUser(updated);
       try {
+        if (updated.savedLocations) {
+          setLocalSavedLocations(updated.savedLocations);
+          localStorage.setItem(
+            LS_SAVED_LOCATIONS,
+            JSON.stringify(updated.savedLocations)
+          );
+        }
         if (!isFirebaseConfigured) {
           localStorage.setItem(LS_DEMO_USER, JSON.stringify(updated));
         }
@@ -561,6 +621,70 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [user]
+  );
+
+  const savedLocations = useMemo(() => {
+    const fromOrders = extractSavedLocationsFromOrders(orders);
+    return mergeSavedLocations(
+      user?.savedLocations ?? localSavedLocations,
+      fromOrders
+    );
+  }, [orders, user?.savedLocations, localSavedLocations]);
+
+  const saveDeliveryLocation = useCallback(
+    async (
+      entry: Omit<SavedLocation, "id" | "lastUsedAt"> & {
+        id?: string;
+        lastUsedAt?: string;
+      }
+    ) => {
+      const normalized = normalizeSavedLocation({
+        ...entry,
+        lastUsedAt: entry.lastUsedAt || new Date().toISOString(),
+      });
+      if (!normalized) return;
+
+      const merged = mergeSavedLocations(savedLocations, [normalized]);
+      setLocalSavedLocations(merged);
+      try {
+        localStorage.setItem(LS_SAVED_LOCATIONS, JSON.stringify(merged));
+      } catch {
+        // ignore
+      }
+
+      if (user) {
+        await updateCustomerProfile({
+          lastLocation: normalized.location,
+          savedLocations: merged,
+          address: {
+            street: normalized.street,
+            landmark: normalized.landmark,
+            city: normalized.city,
+            state: normalized.state,
+            pincode: normalized.pincode,
+          },
+        });
+      }
+    },
+    [savedLocations, updateCustomerProfile, user]
+  );
+
+  const removeSavedLocation = useCallback(
+    async (id: string) => {
+      const filtered = (user?.savedLocations ?? localSavedLocations).filter(
+        (loc) => loc.id !== id
+      );
+      setLocalSavedLocations(filtered);
+      try {
+        localStorage.setItem(LS_SAVED_LOCATIONS, JSON.stringify(filtered));
+      } catch {
+        // ignore
+      }
+      if (user) {
+        await updateCustomerProfile({ savedLocations: filtered });
+      }
+    },
+    [localSavedLocations, updateCustomerProfile, user]
   );
 
   const logout = useCallback(async () => {
@@ -732,6 +856,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     loginWithFacebook,
     loginDemoCustomer,
     updateCustomerProfile,
+    savedLocations,
+    saveDeliveryLocation,
+    removeSavedLocation,
     logout,
     addLocalOrder,
     cancelOrder,

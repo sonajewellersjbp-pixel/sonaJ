@@ -119,6 +119,26 @@ export interface UserAddress {
   pincode?: string;
 }
 
+export interface OrderLocation {
+  lat: number;
+  lng: number;
+  displayName: string;
+  osmUrl: string;
+}
+
+export interface SavedLocation {
+  id: string;
+  label: string;
+  street: string;
+  landmark: string;
+  city: string;
+  state: string;
+  pincode: string;
+  location: OrderLocation;
+  lastUsedAt: string;
+  source?: "order" | "saved" | "gps";
+}
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -133,13 +153,8 @@ export interface UserProfile {
   favorites: string[];
   cart: CartItem[];
   address?: UserAddress;
-}
-
-export interface OrderLocation {
-  lat: number;
-  lng: number;
-  displayName: string;
-  osmUrl: string;
+  lastLocation?: OrderLocation;
+  savedLocations?: SavedLocation[];
 }
 
 export interface DeliveryAddress {

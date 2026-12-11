@@ -55,7 +55,7 @@ export default function HomePage() {
   } = useStore();
 
   const [sortBy, setSortBy] = useState<
-    "featured" | "price-asc" | "price-desc" | "rating"
+    "featured" | "price-asc" | "price-desc" // | "rating"
   >("featured");
 
   const [catalogPage, setCatalogPage] = useState(0);
@@ -110,9 +110,9 @@ export default function HomePage() {
     if (sortBy === "price-desc") {
       return [...list].sort((a, b) => b.priceINR - a.priceINR);
     }
-    if (sortBy === "rating") {
-      return [...list].sort((a, b) => b.rating - a.rating);
-    }
+    // if (sortBy === "rating") {
+    //   return [...list].sort((a, b) => b.rating - a.rating);
+    // }
     return list;
   }, [products, searchQuery, selectedCategory, sortBy]);
 
@@ -403,7 +403,7 @@ export default function HomePage() {
                     | "featured"
                     | "price-asc"
                     | "price-desc"
-                    | "rating"
+                    // | "rating"
                 )
               }
               aria-label="Sort jewellery pieces"
@@ -412,7 +412,7 @@ export default function HomePage() {
               <option value="featured">Sort: Featured Edit</option>
               <option value="price-asc">Price: Low to High</option>
               <option value="price-desc">Price: High to Low</option>
-              <option value="rating">Highest Rated</option>
+              {/* <option value="rating">Highest Rated</option> */}
             </select>
           </div>
         </div>

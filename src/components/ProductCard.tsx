@@ -2,8 +2,8 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { Heart, ShoppingBag, Star } from "lucide-react";
-// import { Box } from "lucide-react";
+import { Heart, ShoppingBag } from "lucide-react";
+// import { Box, Star } from "lucide-react";
 import { Product } from "@/types";
 import { useStore } from "@/context/StoreContext";
 import { formatPrice } from "@/lib/currency";
@@ -105,10 +105,12 @@ export function ProductCard({ product }: ProductCardProps) {
             <span className="uppercase tracking-wider font-medium truncate">
               {product.category}
             </span>
+            {/* Product rating preserved for future release
             <span className="inline-flex items-center gap-0.5 text-[#2A181D] font-semibold shrink-0">
               <Star className="w-3 h-3 fill-[#C89B54] text-[#C89B54]" />
               {product.rating.toFixed(1)}
             </span>
+            */}
           </div>
 
           <Link

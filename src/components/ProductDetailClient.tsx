@@ -17,7 +17,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
-  Star,
+  // Star,
   Store,
   Truck,
 } from "lucide-react";
@@ -225,10 +225,12 @@ export function ProductDetailClient({
               <span className="text-[11px] font-bold uppercase tracking-[0.22em] text-[#B52B4B]">
                 {product.category}
               </span>
+              {/* Product rating & reviews preserved for future release
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#2A181D]">
                 <Star className="w-3.5 h-3.5 fill-[#C89B54] text-[#C89B54]" />
                 {product.rating.toFixed(1)} ({product.reviewCount} reviews)
               </span>
+              */}
             </div>
 
             <h1 className="font-editorial text-3xl sm:text-4xl font-semibold text-[#2A181D] leading-tight mt-2">

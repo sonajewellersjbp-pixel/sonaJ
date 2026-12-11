@@ -1,21 +1,30 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
   ExternalLink,
+  Home,
   Lock,
   MapPin,
+  RefreshCw,
   ShieldCheck,
   Truck,
 } from "lucide-react";
 import { useStore } from "@/context/StoreContext";
 import { formatPrice } from "@/lib/currency";
 import { FALLBACK_PRODUCT_IMAGE, resolveImageUrl } from "@/lib/image-url";
-import { createOrderInFirestore } from "@/lib/firebase";
-import { OpenStreetMapPicker } from "@/components/OpenStreetMapPicker";
-import { Order, OrderLocation, PaymentMethod } from "@/types";
+import {
+  createOrderInFirestore,
+  mergeSavedLocations,
+  normalizeSavedLocation,
+} from "@/lib/firebase";
+import {
+  DetectedAddressParts,
+  OpenStreetMapPicker,
+} from "@/components/OpenStreetMapPicker";
+import { Order, OrderLocation, PaymentMethod, SavedLocation } from "@/types";
 
 export default function CheckoutPage() {
   const {
@@ -30,6 +39,7 @@ export default function CheckoutPage() {
     clearCart,
     addLocalOrder,
     updateCustomerProfile,
+    savedLocations,
     setAuthModalOpen,
     showToast,
   } = useStore();
@@ -41,11 +51,16 @@ export default function CheckoutPage() {
   const [city, setCity] = useState<string | null>(null);
   const [stateName, setStateName] = useState<string | null>(null);
   const [pincode, setPincode] = useState<string | null>(null);
+  const [addressLabel, setAddressLabel] = useState<string>("Home");
   const [notes, setNotes] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("COD");
   const [location, setLocation] = useState<OrderLocation | null>(null);
+  const [addressEditVersion, setAddressEditVersion] = useState(0);
+  const [syncingMapFromAddress, setSyncingMapFromAddress] = useState(false);
+  const [mapSyncHint, setMapSyncHint] = useState<string | undefined>(undefined);
   const [submitting, setSubmitting] = useState(false);
   const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
+  const geocodeAbortRef = useRef<AbortController | null>(null);
 
   const resolvedFullName = fullName ?? user?.displayName ?? "";
   const resolvedPhone = phone ?? user?.phone ?? "";
@@ -54,6 +69,191 @@ export default function CheckoutPage() {
   const resolvedCity = city ?? user?.address?.city ?? "";
   const resolvedState = stateName ?? user?.address?.state ?? "";
   const resolvedPincode = pincode ?? user?.address?.pincode ?? "";
+  const resolvedLocation =
+    location ?? user?.lastLocation ?? savedLocations[0]?.location ?? null;
+
+  const syncMapToTypedAddress = useCallback(
+    async (
+      addr: {
+        street: string;
+        landmark: string;
+        city: string;
+        state: string;
+        pincode: string;
+      },
+      notifyOnFailure = false
+    ) => {
+      const cleanStreet = addr.street.trim();
+      const cleanLandmark = addr.landmark.trim();
+      const cleanCity = addr.city.trim();
+      const cleanState = addr.state.trim();
+      const cleanPin = addr.pincode.trim();
+
+      const hasEnoughInfo =
+        cleanPin.length >= 5 ||
+        cleanCity.length >= 3 ||
+        (cleanStreet.length >= 4 && cleanCity.length >= 2);
+      if (!hasEnoughInfo) return;
+
+      const candidates = Array.from(
+        new Set(
+          [
+            [cleanStreet, cleanLandmark, cleanCity, cleanState, cleanPin, "India"]
+              .filter(Boolean)
+              .join(", "),
+            [cleanStreet, cleanCity, cleanState, cleanPin, "India"]
+              .filter(Boolean)
+              .join(", "),
+            [cleanCity, cleanState, cleanPin, "India"]
+              .filter(Boolean)
+              .join(", "),
+            cleanPin.length >= 5 ? `${cleanPin}, India` : "",
+          ].filter((q) => q.length >= 4)
+        )
+      );
+
+      geocodeAbortRef.current?.abort();
+      const controller = new AbortController();
+      geocodeAbortRef.current = controller;
+      setSyncingMapFromAddress(true);
+
+      try {
+        for (const queryStr of candidates) {
+          if (controller.signal.aborted) return;
+          let top:
+            | {
+                lat: number;
+                lng: number;
+                displayName: string;
+                osmUrl: string;
+              }
+            | undefined;
+
+          try {
+            const res = await fetch(
+              `/api/geocode?mode=search&q=${encodeURIComponent(queryStr)}&limit=1`,
+              { signal: controller.signal }
+            );
+            if (res.ok) {
+              const data = (await res.json()) as {
+                results?: Array<{
+                  lat: number;
+                  lng: number;
+                  displayName: string;
+                  osmUrl: string;
+                }>;
+              };
+              top = data?.results?.[0];
+            }
+          } catch (err) {
+            if ((err as Error)?.name === "AbortError") throw err;
+          }
+
+          // Browser fallback if server proxy was throttled/empty
+          if (!top) {
+            try {
+              const nomRes = await fetch(
+                `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=in&accept-language=en&limit=1&q=${encodeURIComponent(queryStr)}`,
+                { headers: { Accept: "application/json" }, signal: controller.signal }
+              );
+              if (nomRes.ok) {
+                const rows = (await nomRes.json()) as Array<{
+                  lat?: string;
+                  lon?: string;
+                  display_name?: string;
+                }>;
+                const row = rows?.[0];
+                const lat = Number(row?.lat);
+                const lng = Number(row?.lon);
+                if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                  top = {
+                    lat,
+                    lng,
+                    displayName:
+                      row?.display_name ||
+                      `Pinned Location (${lat.toFixed(5)}, ${lng.toFixed(5)})`,
+                    osmUrl: `https://www.openstreetmap.org/?mlat=${lat.toFixed(6)}&mlon=${lng.toFixed(6)}#map=17/${lat.toFixed(6)}/${lng.toFixed(6)}`,
+                  };
+                }
+              }
+            } catch (err) {
+              if ((err as Error)?.name === "AbortError") throw err;
+            }
+          }
+
+          if (top && Number.isFinite(top.lat) && Number.isFinite(top.lng)) {
+            setMapSyncHint(`Map synced to address: ${top.displayName}`);
+            setLocation({
+              lat: top.lat,
+              lng: top.lng,
+              displayName: top.displayName,
+              osmUrl: top.osmUrl,
+            });
+            return;
+          }
+        }
+        if (notifyOnFailure) {
+          showToast(
+            "Could not pinpoint that exact text address — please search or click on the map below.",
+            "info"
+          );
+        }
+      } catch (err) {
+        if ((err as Error)?.name === "AbortError") return;
+      } finally {
+        if (!controller.signal.aborted) {
+          setSyncingMapFromAddress(false);
+        }
+      }
+    },
+    [showToast]
+  );
+
+  // Sync map automatically when user edits address fields (never overwrites form fields)
+  useEffect(() => {
+    if (addressEditVersion === 0) return;
+    const timer = setTimeout(() => {
+      void syncMapToTypedAddress({
+        street: resolvedStreet,
+        landmark: resolvedLandmark,
+        city: resolvedCity,
+        state: resolvedState,
+        pincode: resolvedPincode,
+      });
+    }, 850);
+    return () => clearTimeout(timer);
+  }, [
+    addressEditVersion,
+    resolvedStreet,
+    resolvedLandmark,
+    resolvedCity,
+    resolvedState,
+    resolvedPincode,
+    syncMapToTypedAddress,
+  ]);
+
+  const handleSelectSavedLocation = useCallback((saved: SavedLocation) => {
+    setMapSyncHint(undefined);
+    setLocation(saved.location);
+    setStreet(saved.street);
+    setLandmark(saved.landmark);
+    setCity(saved.city);
+    setStateName(saved.state);
+    setPincode(saved.pincode);
+    if (saved.label && ["Home", "Work", "Other"].includes(saved.label)) {
+      setAddressLabel(saved.label);
+    }
+    setAddressEditVersion(0);
+  }, []);
+
+  const handleMapAutofillToForm = useCallback((parts: DetectedAddressParts) => {
+    setStreet(parts.street ?? "");
+    setLandmark(parts.landmark ?? "");
+    setCity(parts.city ?? "");
+    setStateName(parts.state ?? "");
+    setPincode(parts.pincode ?? "");
+    setAddressEditVersion(0);
+  }, []);
 
   const signedInEmail = (user?.email ?? "").trim();
 
@@ -100,7 +300,7 @@ export default function CheckoutPage() {
       setAuthModalOpen(true);
       return;
     }
-    if (!location) {
+    if (!resolvedLocation) {
       showToast(
         "Please pin your delivery location on the map before placing the order.",
         "info"
@@ -118,14 +318,36 @@ export default function CheckoutPage() {
         pincode: resolvedPincode.trim(),
       };
 
+      const orderNumber = `SJ-${Math.floor(100000 + Math.random() * 900000)}`;
+      const newSavedEntry = normalizeSavedLocation({
+        id: `loc-${resolvedLocation.lat.toFixed(4)}-${resolvedLocation.lng.toFixed(4)}`,
+        label:
+          addressLabel.trim() ||
+          addressPayload.street.split(",")[0]?.trim() ||
+          addressPayload.city ||
+          "Home",
+        street: addressPayload.street,
+        landmark: addressPayload.landmark,
+        city: addressPayload.city,
+        state: addressPayload.state,
+        pincode: addressPayload.pincode,
+        location: resolvedLocation,
+        lastUsedAt: new Date().toISOString(),
+        source: "order",
+      });
+      const nextSavedLocations = newSavedEntry
+        ? mergeSavedLocations(savedLocations, [newSavedEntry])
+        : savedLocations;
+
       await updateCustomerProfile({
         displayName: resolvedFullName.trim(),
         email: signedInEmail,
         phone: resolvedPhone.trim(),
         address: addressPayload,
+        lastLocation: resolvedLocation,
+        savedLocations: nextSavedLocations,
       });
 
-      const orderNumber = `SJ-${Math.floor(100000 + Math.random() * 900000)}`;
       const orderPayload: Omit<Order, "id"> = {
         orderNumber,
         userId: user.uid,
@@ -142,7 +364,7 @@ export default function CheckoutPage() {
         paymentMethod,
         status: "pending",
         deliveryAddress: addressPayload,
-        location,
+        location: resolvedLocation,
         notes: notes.trim(),
         createdAt: new Date().toISOString(),
       };
@@ -288,9 +510,54 @@ export default function CheckoutPage() {
           {/* Left: Address + OpenStreetMap + Payment Method */}
           <div className="lg:col-span-7 space-y-6">
             <div className="rounded-2xl border border-[#E6D5CF] p-5 sm:p-6 bg-white space-y-4">
-              <h2 className="font-editorial text-2xl font-semibold text-[#2A181D]">
-                1. Customer &amp; Delivery Address
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-editorial text-2xl font-semibold text-[#2A181D]">
+                  1. Customer &amp; Delivery Address
+                </h2>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void syncMapToTypedAddress(
+                      {
+                        street: resolvedStreet,
+                        landmark: resolvedLandmark,
+                        city: resolvedCity,
+                        state: resolvedState,
+                        pincode: resolvedPincode,
+                      },
+                      true
+                    )
+                  }
+                  disabled={syncingMapFromAddress}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E6D5CF] hover:border-[#B52B4B] bg-[#FBEAE3]/40 px-3 py-1 text-[11px] font-semibold text-[#B52B4B] transition disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${syncingMapFromAddress ? "animate-spin" : ""}`}
+                  />
+                  {syncingMapFromAddress ? "Syncing Map..." : "Update Map Pin"}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6E4D55]">
+                  Save location as:
+                </span>
+                {(["Home", "Work", "Other"] as const).map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setAddressLabel(tag)}
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold border transition ${
+                      addressLabel === tag
+                        ? "bg-[#B52B4B] text-white border-[#B52B4B]"
+                        : "bg-white text-[#5D3D44] border-[#E6D5CF] hover:border-[#B52B4B]"
+                    }`}
+                  >
+                    {tag === "Home" && <Home className="w-3 h-3" />}
+                    {tag}
+                  </button>
+                ))}
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <input
@@ -330,14 +597,20 @@ export default function CheckoutPage() {
                   type="text"
                   required
                   value={resolvedStreet}
-                  onChange={(e) => setStreet(e.target.value)}
+                  onChange={(e) => {
+                    setStreet(e.target.value);
+                    setAddressEditVersion((v) => v + 1);
+                  }}
                   placeholder="House / Flat No., Building, Street *"
                   className="sm:col-span-2 rounded-xl border border-[#E6D5CF] px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:border-[#B52B4B]"
                 />
                 <input
                   type="text"
                   value={resolvedLandmark}
-                  onChange={(e) => setLandmark(e.target.value)}
+                  onChange={(e) => {
+                    setLandmark(e.target.value);
+                    setAddressEditVersion((v) => v + 1);
+                  }}
                   placeholder="Nearby Landmark (Optional)"
                   className="rounded-xl border border-[#E6D5CF] px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:border-[#B52B4B]"
                 />
@@ -345,7 +618,10 @@ export default function CheckoutPage() {
                   type="text"
                   required
                   value={resolvedCity}
-                  onChange={(e) => setCity(e.target.value)}
+                  onChange={(e) => {
+                    setCity(e.target.value);
+                    setAddressEditVersion((v) => v + 1);
+                  }}
                   placeholder="City *"
                   className="rounded-xl border border-[#E6D5CF] px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:border-[#B52B4B]"
                 />
@@ -353,7 +629,10 @@ export default function CheckoutPage() {
                   type="text"
                   required
                   value={resolvedState}
-                  onChange={(e) => setStateName(e.target.value)}
+                  onChange={(e) => {
+                    setStateName(e.target.value);
+                    setAddressEditVersion((v) => v + 1);
+                  }}
                   placeholder="State *"
                   className="rounded-xl border border-[#E6D5CF] px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:border-[#B52B4B]"
                 />
@@ -361,23 +640,30 @@ export default function CheckoutPage() {
                   type="text"
                   required
                   value={resolvedPincode}
-                  onChange={(e) => setPincode(e.target.value)}
+                  onChange={(e) => {
+                    setPincode(e.target.value);
+                    setAddressEditVersion((v) => v + 1);
+                  }}
                   placeholder="PIN Code *"
                   className="rounded-xl border border-[#E6D5CF] px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:border-[#B52B4B]"
                 />
               </div>
+              <p className="text-[11px] text-[#6E4D55]">
+                Your address form and map pin stay in 2-way sync: typing an address updates the map, and clicking, dragging, or searching on the map updates the form.
+              </p>
             </div>
 
             {/* 2. OpenStreetMap Location Sharing */}
             <OpenStreetMapPicker
-              value={location}
-              onChange={(loc) => setLocation(loc)}
-              onAddressAutofill={(parts) => {
-                if (parts.street && !resolvedStreet) setStreet(parts.street);
-                if (parts.city) setCity(parts.city);
-                if (parts.state) setStateName(parts.state);
-                if (parts.pincode) setPincode(parts.pincode);
+              value={resolvedLocation}
+              onChange={(loc) => {
+                setMapSyncHint(undefined);
+                setLocation(loc);
               }}
+              onAddressAutofill={handleMapAutofillToForm}
+              savedLocations={savedLocations}
+              onSelectSavedLocation={handleSelectSavedLocation}
+              externalSyncHint={mapSyncHint}
             />
 
             {/* 3. Payment Method — Cash on Delivery */}
@@ -501,7 +787,7 @@ export default function CheckoutPage() {
                 <div className="flex justify-between">
                   <span>Delivery Map Pin</span>
                   <span className="font-semibold">
-                    {location ? "Pinned ✓" : "Required above"}
+                    {resolvedLocation ? "Pinned ✓" : "Required above"}
                   </span>
                 </div>
                 <div className="flex justify-between">
