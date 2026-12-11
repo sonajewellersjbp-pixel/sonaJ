@@ -126,12 +126,12 @@ export function ProductCard({ product }: ProductCardProps) {
         </div>
 
         <div className="mt-3 pt-3 border-t border-[#FBEAE3] flex items-center justify-between gap-2">
-          <div>
-            <span className="text-base sm:text-lg font-bold text-[#2A181D]">
+          <div className="flex flex-col min-w-0">
+            <span className="text-base sm:text-lg font-bold text-[#2A181D] leading-tight">
               {formatPrice(product.priceINR, currency)}
             </span>
             {product.originalPriceINR > product.priceINR && (
-              <span className="ml-1.5 text-xs text-[#8A6A72] line-through">
+              <span className="text-xs text-[#8A6A72] line-through leading-tight mt-0.5">
                 {formatPrice(product.originalPriceINR, currency)}
               </span>
             )}
